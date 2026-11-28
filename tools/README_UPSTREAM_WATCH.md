@@ -4,12 +4,18 @@ Weekly triage of upstream commits this fork hasn't picked up yet. It is a
 **report only** — it never merges, pushes, or edits code. You read the report
 and port anything worth porting by hand. Merges stay a human decision.
 
+A second workflow, [Upstream sync](#upstream-sync), prepares a merge branch
+and a pull request. It does not merge that pull request, and it does not
+replace this report.
+
 ## Pieces
 
 | File | Role |
 |---|---|
 | `.github/workflows/upstream-watch.yml` | Runs weekly (Mon 08:00 UTC) or on demand; fetches upstream, runs the triage, writes the report to a rolling issue on **this** fork. |
-| `tools/upstream_triage.py` | The triage logic. Sorts the behind-list into *worth reviewing* vs *probably skip*. Prints Markdown; zero dependencies. |
+| `.github/workflows/upstream-sync.yml` | Runs weekly (Mon 08:30 UTC) or on demand. Prepares `upstream-sync` (fork `master` plus a merge of upstream `master`) and opens or updates a pull request. On conflict it does not push; it updates one issue instead. |
+| `tools/upstream_sync.sh` | The sync logic. The workflow is a thin wrapper around it. |
+| `tools/upstream_triage.py` | The triage logic. Sorts the behind-list into *worth reviewing* vs *probably skip*. Prints Markdown; zero dependencies. The sync pull request reuses this report as a reading aid. |
 | `.github/upstream-wontport.txt` | Commits you've consciously decided never to port, so they stop re-appearing. |
 
 ## Reading the report
@@ -67,3 +73,32 @@ Flags: `--remote` (default `upstream`), `--branch` (default `master`),
   which is why the digest lands here and not upstream.
 - A guard (`if github.repository != 'MadsLorentzen/ai-job-search'`) stops the
   upstream template from ever triaging itself.
+
+## Upstream sync
+
+`.github/workflows/upstream-sync.yml` is the merge-preparation companion to
+the watch above. It still does not merge into `master`. You do.
+
+Each run:
+
+1. Fetches `master` from [ai-job-search-dev/ai-job-search](https://github.com/ai-job-search-dev/ai-job-search) (the current name of the template; `MadsLorentzen/ai-job-search` redirects there).
+2. If that tip is already in this fork's `master`, or the open `upstream-sync` branch already contains both `master` and upstream `master`, it stops. No issue edit, no pull-request edit.
+3. Otherwise it merges upstream `master` into a fresh copy of this fork's `master` (`--no-ff`, a merge commit, not a rebase).
+4. When the merge is clean it force-with-lease pushes **only** `upstream-sync`, then opens or updates the pull request `upstream-sync` → `master`. The body includes `tools/upstream_triage.py` output so you can see what is worth reading. "Probably skip" rows are still in the merge; the table does not drop commits.
+5. When the merge conflicts it aborts, pushes nothing, and opens or updates a single issue titled **Upstream sync: merge conflicts** listing the conflicting files and the upstream commits that touch them. A previous clean `upstream-sync` branch is left as it was.
+
+The push refspec is hardcoded to `upstream-sync`. The script has no path that pushes `master`.
+
+### CI on that pull request
+
+A pull request opened with the built-in `GITHUB_TOKEN` does not fire `pull_request` workflows, so the PR checks panel stays empty. This workflow does not use a personal access token. After a clean push it runs:
+
+```sh
+gh workflow run ci.yml --ref upstream-sync
+```
+
+`workflow_dispatch` is one of the events `GITHUB_TOKEN` is allowed to start, and `ci.yml` already declares `workflow_dispatch`. The run shows on the Actions tab for `upstream-sync`. The dependency-review job is limited to `pull_request`, so that one job does not run there. If you want the checks attached to the pull request itself, open or update it with a PAT that has permission to trigger workflows; this repo does not require that secret.
+
+### What you turn on once
+
+Scheduled workflows on a fork stay disabled until you enable Actions. Then, under **Settings → Actions → General**, enable **Allow GitHub Actions to create and approve pull requests**, or `gh pr create` from `GITHUB_TOKEN` fails. The workflow's own `permissions:` block is `contents: write`, `pull-requests: write`, `issues: write`, and `actions: write` (the last one is only for the `ci.yml` dispatch). No repository secret is required.

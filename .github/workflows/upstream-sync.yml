@@ -1,0 +1,48 @@
+# Weekly preparation of a merge from upstream master onto the bot branch
+# `upstream-sync`. It never pushes any other branch, never pushes a conflicted
+# tree, and never merges the pull request. The watch workflow
+# (upstream-watch.yml) stays the report; this one only prepares the merge.
+#
+# A pull request opened with the built-in GITHUB_TOKEN does not fire
+# pull_request workflows. After a clean push this job dispatches ci.yml on
+# upstream-sync (workflow_dispatch), which that token is allowed to start.
+# actions: write is there only for that dispatch.
+
+name: Upstream sync
+
+on:
+  schedule:
+    # 30 minutes after upstream-watch.yml, so the Monday report lands first.
+    - cron: "30 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  sync:
+    name: Merge upstream into upstream-sync
+    if: github.repository != 'ai-job-search-dev/ai-job-search' && github.repository != 'MadsLorentzen/ai-job-search'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+          ref: master
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare upstream-sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          chmod +x tools/upstream_sync.sh
+          tools/upstream_sync.sh --push
