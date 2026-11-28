@@ -177,11 +177,31 @@ fi
 
 gh_repo
 
+# Checkout leaves persist-credentials false, so origin has no job token.
+# Put the token on this push only. Do not `git remote set-url` or
+# `gh auth setup-git`: both would leave credentials for later steps.
+# The refspec is hardcoded to upstream-sync.
+push_sync_ref() {
+  local sha="$1"
+  local lease="${2:-}"
+  local remote="origin"
+  if [ -n "${GH_TOKEN:-}" ]; then
+    remote="https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+  fi
+  if [ -n "$lease" ]; then
+    GIT_TERMINAL_PROMPT=0 git -C "$work" push \
+      --force-with-lease="refs/heads/${SYNC_BRANCH}:${lease}" \
+      "$remote" "${sha}:refs/heads/${SYNC_BRANCH}"
+  else
+    GIT_TERMINAL_PROMPT=0 git -C "$work" push \
+      "$remote" "${sha}:refs/heads/${SYNC_BRANCH}"
+  fi
+}
+
 if [ "$HAVE_SYNC" -eq 1 ]; then
-  expected=$(git rev-parse "$SYNC_REF")
-  git -C "$work" push --force-with-lease="refs/heads/$SYNC_BRANCH:$expected" origin "$merge_sha:refs/heads/$SYNC_BRANCH"
+  push_sync_ref "$merge_sha" "$(git rev-parse "$SYNC_REF")"
 else
-  git -C "$work" push origin "$merge_sha:refs/heads/$SYNC_BRANCH"
+  push_sync_ref "$merge_sha"
 fi
 
 # Triage must see fork master, not the merge commit (otherwise upstream looks
