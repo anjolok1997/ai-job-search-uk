@@ -1,5 +1,5 @@
 # Dependencies
-node_modules/
+node_modules
 bun.lock
 
 # Python
@@ -17,6 +17,7 @@ venv/
 *.synctex.gz
 *.fls
 *.fdb_latexmk
+build/
 
 # Personal data (never commit these)
 salary_data.json
@@ -24,6 +25,8 @@ salary_data.json
 # its own directory, so these land at .claude/skills/job-scraper/job_scraper/*.
 # A rooted `job_scraper/...` pattern silently fails to match them.
 **/job_scraper/seen_jobs.json
+# Backups written by `tools/job_key.py --audit --migrate` hold the same history.
+**/job_scraper/seen_jobs.json.bak-*
 **/job_scraper/notion_sync.json
 **/job_scraper/*.md
 # Sponsor-register cache (sponsor_lookup.py): ~10MB, re-downloaded daily from gov.uk.
@@ -53,6 +56,7 @@ Thumbs.db
 
 # Memory files (Claude Code user-specific)
 .claude/projects/
+.claude/settings.local.json
 
 # Skills lock (auto-generated)
 skills-lock.json
@@ -76,10 +80,15 @@ documents/cv/**
 documents/linkedin/**
 documents/diplomas/**
 documents/references/**
+documents/projects/**
+# Also where /interview saves its prep packs (interview_prep_<stage>.md): these
+# name the employers applied to, quote what was submitted, and set out the
+# candidate's weak points.
 documents/applications/**
 documents/postings/**
-# Interview prep and experience records: these name the employers applied to,
-# quote what was submitted, and set out the candidate's weak points.
+# Belt-and-braces, not the primary guard: nothing writes here. Prep packs land
+# in documents/applications/<company>_<role>/, covered above. Kept because
+# tools/security_guards.py pins it in REQUIRED_IGNORE_RULES.
 documents/interview/**
 !documents/**/.gitkeep
 
@@ -92,12 +101,24 @@ gmail_sync/
 # Generated reports (personal output from /html-report)
 reports/
 
-# Upskill reports (personal output)
+# Upskill reports (personal output). Depth-independent like the job_scraper
+# rules above: the upskill skill resolves `upskill/` relative to its own
+# directory, so a report can land at .claude/skills/upskill/upskill/*.md
+# where the rooted rule cannot see it. `**/upskill/*.md` is not usable here -
+# the skill directory shares the `upskill` name, so it would also ignore the
+# skill's own SKILL.md - hence the report-file prefix is pinned instead.
 upskill/*.md
+**/upskill/report-*.md
+
+# Company research cache (/apply Step 3, /interview Step 2 - personal search
+# history). Referenced from commands, not a skill, so it resolves against the
+# repo root normally - a plain rooted pattern is correct here, unlike the
+# **/-prefixed job_scraper/upskill rules above.
+company_research/*.json
 
 # Agent skills: track the source, ignore only deps and logs.
 # (A blanket `.agents/` ignore silently drops the job-search CLI skills from the repo.)
-.agents/**/node_modules/
+.agents/**/node_modules
 .agents/**/*.log
 .agents/usage/
 

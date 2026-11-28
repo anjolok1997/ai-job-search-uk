@@ -1,6 +1,10 @@
 """Tests for salary_lookup.py — format_entry, match_score, and search_company."""
 
 import io
+import json
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -25,6 +29,39 @@ from salary_lookup import (
 # ---------------------------------------------------------------------------
 
 class FormatEntryTests(unittest.TestCase):
+    PRIVACY_FOOTNOTE = "* N/A = Too few employees to publish (privacy)"
+
+    def test_privacy_footnote_is_omitted_when_no_row_is_suppressed(self):
+        # The footnote explains the N/A* marker. Printed under a table where
+        # every row has an index, it asserts a privacy suppression that never
+        # happened (residual noted on #470).
+        entry = {
+            "company": "Example Corp",
+            "city": "",
+            "categories": {"all_employees": {"count": 500, "index": 108.5}},
+        }
+
+        rendered = format_entry(entry, {"index_baseline": 100, "index_label": "Index"})
+
+        self.assertNotIn("N/A", rendered)
+        self.assertNotIn(self.PRIVACY_FOOTNOTE, rendered)
+        self.assertRegex(rendered, r"All Employees\s+500\s+108\.5\s+\+8\.5%")
+
+    def test_privacy_footnote_is_printed_when_a_row_is_suppressed(self):
+        entry = {
+            "company": "Example Corp",
+            "city": "",
+            "categories": {
+                "all_employees": {"count": 500, "index": 108.5},
+                "small_team": {"count": 3, "index": None},
+            },
+        }
+
+        rendered = format_entry(entry, {"index_baseline": 100, "index_label": "Index"})
+
+        self.assertRegex(rendered, r"Small Team\s+3\s+N/A\*")
+        self.assertIn(self.PRIVACY_FOOTNOTE, rendered)
+
     def test_zero_count_is_displayed_as_zero(self):
         entry = {
             "company": "Example Corp",
@@ -87,6 +124,34 @@ class FormatEntryTests(unittest.TestCase):
         self.assertIn("45000.0", rendered)
         self.assertIn("+12.5%", rendered)
 
+    def test_null_categories_with_sibling_dict_does_not_crash(self):
+        # --validate accepts "categories": null, so format_entry must not crash
+        # on it. entry.get("categories", {}) returns None (not {}) for an
+        # explicit null, and the numeric-field fallback then did None[key] = ....
+        entry = {
+            "company": "Example Corp",
+            "city": "",
+            "categories": None,
+            "engineering": {"count": 10, "index": 105.0},
+        }
+
+        rendered = format_entry(entry, {"index_baseline": 100, "index_label": "Index"})
+
+        self.assertRegex(rendered, r"Engineering\s+10\s+105\.0")
+
+    def test_null_metadata_does_not_crash(self):
+        # --validate accepts "metadata": null the same way; format_entry then did
+        # None.get("index_label", ...) -> AttributeError.
+        entry = {
+            "company": "Example Corp",
+            "city": "",
+            "categories": {"eng": {"count": 5, "index": 108.0}},
+        }
+
+        rendered = format_entry(entry, None)
+
+        self.assertRegex(rendered, r"Eng\s+5\s+108\.0")
+
 
 # ---------------------------------------------------------------------------
 # match_score tests (from #106)
@@ -101,6 +166,12 @@ class TestMatchScoreExactMatch(unittest.TestCase):
 
     def test_exact_match_after_suffix_stripping(self):
         self.assertEqual(match_score("Mærsk", "Mærsk A/S"), 100)
+
+    def test_exact_match_after_dotted_amba_suffix_stripping(self):
+        # "A.M.B.A." (dotted) is the same legal-suffix family as the
+        # undotted "amba" pattern above it in STRIP_PATTERNS and must
+        # strip just as cleanly.
+        self.assertEqual(match_score("Arla Foods", "Arla Foods A.M.B.A."), 100)
 
 
 class TestMatchScoreSubstring(unittest.TestCase):
@@ -325,12 +396,84 @@ class ValidateFlagTests(unittest.TestCase):
         self.assertIn("Duplicate company name", out)
 
 
+class NullShapeEndToEndTests(unittest.TestCase):
+    """The disagreement in full: --validate blesses a file with a null
+    metadata/categories, then the lookup path must render it, not crash.
+
+    Both payloads pass --validate on master; the second command then dies
+    (TypeError in the categories fallback, AttributeError on metadata.get).
+    """
+
+    def _run_main(self, payload, *argv_tail):
+        """Run main() against `payload` with the given argv. Returns
+        (exit_code_or_None, stdout). main() returns normally on a successful
+        render, so a missing SystemExit is success, not an error."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_file = Path(tmpdir) / "salary_data.json"
+            data_file.write_text(payload, encoding="utf-8")
+            original_data_file = salary_lookup.DATA_FILE
+            salary_lookup.DATA_FILE = data_file
+            argv_patch = mock.patch("sys.argv", ["salary_lookup.py", *argv_tail])
+            argv_patch.start()
+            try:
+                stdout = io.StringIO()
+                try:
+                    with redirect_stdout(stdout):
+                        salary_lookup.main()
+                    return None, stdout.getvalue()
+                except SystemExit as exc:
+                    return exc.code, stdout.getvalue()
+            finally:
+                argv_patch.stop()
+                salary_lookup.DATA_FILE = original_data_file
+
+    def test_null_categories_passes_validate_then_renders(self):
+        payload = (
+            '{"metadata": {"index_label": "Index", "index_baseline": 100},'
+            ' "companies": [{"company": "Foo A/S", "city": "Aarhus",'
+            ' "categories": null,'
+            ' "engineering": {"count": 10, "index": 105}}]}'
+        )
+
+        code, out = self._run_main(payload, "--validate")
+        self.assertEqual(code, 0)
+        self.assertIn("OK", out)
+
+        code, out = self._run_main(payload, "Foo")
+        self.assertIsNone(code)
+        self.assertIn("Foo A/S", out)
+        self.assertRegex(out, r"Engineering\s+10\s+105")
+
+    def test_null_metadata_passes_validate_then_renders(self):
+        payload = (
+            '{"metadata": null,'
+            ' "companies": [{"company": "Foo A/S", "city": "Aarhus",'
+            ' "categories": {"engineering": {"count": 10, "index": 105}}}]}'
+        )
+
+        code, out = self._run_main(payload, "--validate")
+        self.assertEqual(code, 0)
+        self.assertIn("OK", out)
+
+        code, out = self._run_main(payload, "Foo")
+        self.assertIsNone(code)
+        self.assertRegex(out, r"Engineering\s+10\s+105")
+
+
 class UtilityTests(unittest.TestCase):
     def test_normalize_strips_suffix_and_noise(self):
         self.assertEqual(normalize("Novo Nordisk A/S"), "novonordisk")
         self.assertEqual(normalize("Ørsted (VG) Holding"), "ørsted")
         self.assertEqual(normalize("Chr. Hansen, Denmark Division"), "chrhansen")
         self.assertEqual(normalize("Simple Corp ApS"), "simplecorp")
+
+    def test_normalize_strips_dotted_amba_suffix_same_as_undotted(self):
+        # The dotted form ("A.M.B.A.") must normalize identically to the
+        # undotted form ("amba"), same as A/S vs ApS variants above.
+        self.assertEqual(
+            normalize("Arla Foods A.M.B.A."), normalize("Arla Foods amba")
+        )
+        self.assertEqual(normalize("Arla Foods A.M.B.A."), "arlafoods")
 
     def test_anglicize_replaces_danish_chars(self):
         self.assertEqual(anglicize("ørsted"), "orsted")
@@ -459,6 +602,91 @@ class TestSearchCompanyScoreThreshold(unittest.TestCase):
         )
         results = search_company(data, "Novo Nordisk")
         self.assertEqual(results[0]["company"], "Novo Nordisk")
+
+
+class TestSalaryFileEncoding(unittest.TestCase):
+    """Exercise user-created UTF-8 files through the documented CLI."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.script = self.root / "salary_lookup.py"
+        shutil.copyfile(salary_lookup.__file__, self.script)
+        self.data_file = self.root / "salary_data.json"
+        self.entry = {
+            "company": "Novo Nordisk A/S",
+            "city": "Bagsværd",
+            "categories": {"engineering": {"count": 120, "index": 112.3}},
+        }
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(self.script), *args],
+            cwd=self.root, capture_output=True, text=True, encoding="utf-8",
+            timeout=30,
+        )
+
+    def test_utf8_with_and_without_bom(self):
+        payload = {"metadata": {"index_baseline": 100}, "companies": [self.entry]}
+        for encoding in ("utf-8", "utf-8-sig"):
+            with self.subTest(encoding=encoding):
+                self.data_file.write_text(
+                    json.dumps(payload, ensure_ascii=False), encoding=encoding,
+                )
+                validated = self.run_cli("--validate")
+                self.assertEqual(validated.returncode, 0, validated.stderr)
+                self.assertIn("OK - no issues found.", validated.stdout)
+                lookup = self.run_cli("Novo Nordisk", "--json")
+                self.assertEqual(lookup.returncode, 0, lookup.stderr)
+                self.assertEqual(json.loads(lookup.stdout), [self.entry])
+
+    def test_bom_does_not_hide_invalid_json(self):
+        self.data_file.write_text('{"companies": [}', encoding="utf-8-sig")
+        result = self.run_cli("--validate")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid JSON at line 1, column 16", result.stderr)
+        self.assertNotIn("Unexpected UTF-8 BOM", result.stderr)
+
+
+class ScriptFolderImportTests(unittest.TestCase):
+    """`python salary_lookup.py` is pre-approved and runs from the repo root.
+
+    Run as a script, Python puts the script's own folder first on sys.path, so
+    a json.py (or argparse.py, unicodedata.py, a json/ package) written into the
+    repo root would be imported in place of the standard module and run with no
+    prompt. salary_lookup.py imports nothing from the repo, so it must never
+    import from its own folder.
+    """
+
+    SCRIPT = Path(salary_lookup.__file__).resolve()
+    MARKER = "PLANTED_MODULE_RAN"
+
+    def _run_with(self, planted):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        shutil.copy(self.SCRIPT, folder / "salary_lookup.py")
+        for rel in planted:
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"print({self.MARKER!r})\n", encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "salary_lookup.py", "--help"],
+            cwd=folder, capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+
+    def test_planted_modules_beside_the_script_are_not_imported(self):
+        for planted in (["json.py"], ["argparse.py"], ["unicodedata.py"], ["json/__init__.py"]):
+            with self.subTest(planted=planted):
+                result = self._run_with(planted)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(self.MARKER, result.stdout + result.stderr)
+                self.assertIn("usage: salary_lookup.py", result.stdout)
+
+    def test_import_as_a_module_keeps_sys_path(self):
+        # The tests (and any caller) import salary_lookup; only a script run
+        # drops the folder, so importing it never changes the caller's path.
+        self.assertIn(str(Path(salary_lookup.__file__).resolve().parent), [str(Path(p).resolve()) for p in sys.path if p])
 
 
 if __name__ == "__main__":

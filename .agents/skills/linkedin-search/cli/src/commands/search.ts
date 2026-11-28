@@ -6,6 +6,7 @@ import {
   parseJobCards,
   jobageToTPR,
   minutesToTPR,
+  stripInvisible,
   workTypeFlag,
   writeError,
   type JobCard,
@@ -113,7 +114,7 @@ export async function runSearch(opts: SearchOpts): Promise<number> {
     let cards: JobCard[] = []
     for (const target of targets) {
       const html = await htmlFetch(buildUrl(opts, target))
-      for (const card of parseJobCards(html)) {
+      for (const card of stripInvisible(parseJobCards(html))) {
         if (seen.has(card.id)) continue
         seen.add(card.id)
         cards.push(card)

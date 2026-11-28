@@ -10,7 +10,10 @@ export function writeError(error: string, code: string): void {
   process.stderr.write(JSON.stringify({ error, code }) + "\n")
 }
 
-const UA = "totaljobs-search-skill/1.0 (+https://github.com/anjolok1997/ai-job-search-uk)"
+// No URL in the token. /apply learns which hosts a portal serves by reading
+// host literals in cli/src, and a github.com contact URL made every GitHub
+// link classify as this board (#633).
+const UA = "totaljobs-search-skill/1.0 (anjolok1997/ai-job-search-uk)"
 
 /** Fetch HTML with exponential backoff on 429/5xx. Returns "" on a 404. */
 export async function htmlFetch(url: string): Promise<string> {
