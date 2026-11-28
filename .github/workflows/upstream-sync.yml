@@ -7,6 +7,10 @@
 # pull_request workflows. After a clean push this job dispatches ci.yml on
 # upstream-sync (workflow_dispatch), which that token is allowed to start.
 # actions: write is there only for that dispatch.
+#
+# Checkout drops the token (persist-credentials: false). The push inside
+# tools/upstream_sync.sh authenticates that one command with GH_TOKEN and
+# does not write the token into git config. The refspec is upstream-sync only.
 
 name: Upstream sync
 
@@ -32,6 +36,7 @@ jobs:
         with:
           fetch-depth: 0
           ref: master
+          persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:

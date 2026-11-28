@@ -87,7 +87,7 @@ Each run:
 4. When the merge is clean it force-with-lease pushes **only** `upstream-sync`, then opens or updates the pull request `upstream-sync` → `master`. The body includes `tools/upstream_triage.py` output so you can see what is worth reading. "Probably skip" rows are still in the merge; the table does not drop commits.
 5. When the merge conflicts it aborts, pushes nothing, and opens or updates a single issue titled **Upstream sync: merge conflicts** listing the conflicting files and the upstream commits that touch them. A previous clean `upstream-sync` branch is left as it was.
 
-The push refspec is hardcoded to `upstream-sync`. The script has no path that pushes `master`.
+The push refspec is hardcoded to `upstream-sync`. The script has no path that pushes `master`. Checkout sets `persist-credentials: false`, so the job token is not left in `.git/config`. The push command supplies `GH_TOKEN` on that command alone and does not store it.
 
 ### CI on that pull request
 
