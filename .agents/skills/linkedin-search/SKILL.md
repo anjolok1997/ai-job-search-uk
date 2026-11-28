@@ -47,6 +47,8 @@ Run it on your own responsibility.
 bun run .agents/skills/linkedin-search/cli/src/cli.ts search [--location "<place>"] [flags]
 ```
 
+Query syntax: phrase quoting not honoured; OR not verified.
+
 Key flags:
 - `--location <text>` / `-l <text>` — a LinkedIn place string, e.g. `"Mumbai, Maharashtra, India"`, `"Berlin, Germany"`, `"London, United Kingdom"`, or `"Remote"`. **Omit to search the default UK cities in `config/uk-cities.json`** (de-duplicated; the remote default becomes a UK-wide search with the remote filter).
 - `--query <text>` / `-q <text>` — keyword search (title, skill, role). Recommended.
@@ -66,7 +68,7 @@ bun run .agents/skills/linkedin-search/cli/src/cli.ts detail <id|url> [--format 
 
 `id` is the job ID from `search` results (e.g. `4426311357`). You may also pass a full
 LinkedIn `jobs/view/...` URL or a `urn:li:jobPosting:...` URN. Returns the full description,
-seniority, employment type, job function, industries, and apply link.
+seniority, employment type, job function, and industries.
 
 ## Usage examples
 

@@ -4,10 +4,24 @@
 # commits this fork lacks into "worth reviewing" vs "probably skip" (dropping
 # cherry-picks already applied and changes that only touch files this fork
 # removed), and writes the result into a single rolling issue. You read it and
-# port anything worth porting by hand. Merges stay a human decision.
+# port anything worth porting by hand.
+#
+# The report/act boundary is deliberate and load-bearing: the report stops at
+# ready-to-run cherry-pick lines and never opens a draft PR or merges. On a
+# fork "applies cleanly" is not "correct" - a commit for portals the fork
+# dropped can cherry-pick fine and still be wrong, and that silent-wrong case
+# is worse than a conflict. Merges stay a human decision, the same posture
+# /apply keeps (it drafts, never submits). Keep it that way.
+#
+# This is the commit-level companion to tools/check_upstream_updates.py, which
+# tracks personalized-file version stamps. Two tools, two questions.
 #
 # Runs only on forks (guarded below), so the upstream template never triggers
-# it against itself. Token is scoped to reading contents and writing issues.
+# it against itself - GitHub also leaves inherited workflows disabled on a fork
+# until the owner enables Actions, so the guard is a second fence, not the only
+# one. Token is the built-in GITHUB_TOKEN, scoped to reading contents and
+# writing issues in this repo only: the digest can never be written outside the
+# fork.
 
 name: Upstream watch
 
@@ -18,24 +32,32 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   triage:
     name: Triage upstream commits
-    if: github.repository != 'MadsLorentzen/ai-job-search'
+    # No-op on the upstream template itself. Pinned by
+    # tests/test_upstream_triage.py so a template clone never runs it by surprise.
+    if: github.repository != 'ai-job-search-dev/ai-job-search'
     runs-on: ubuntu-latest
+    # Issue write is granted to this one job, not the workflow, so a job added
+    # later starts read-only.
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           fetch-depth: 0
+          # The fetch below reads a public remote; nothing here pushes.
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
       - name: Fetch upstream template
         run: |
-          git remote add upstream https://github.com/MadsLorentzen/ai-job-search.git 2>/dev/null || true
+          git remote add upstream https://github.com/ai-job-search-dev/ai-job-search.git 2>/dev/null || true
           git fetch --quiet upstream master
 
       - name: Build triage report
@@ -50,11 +72,11 @@ jobs:
       - name: Open or update the rolling issue
         env:
           # Built-in token is scoped to this repo only, so the digest can never
-          # be written outside the fork (the root cause of #300).
+          # be written outside the fork.
           GH_TOKEN: ${{ github.token }}
           # Pin to this fork. Without it, the `upstream` git remote added above
           # makes gh's remote resolution target the base repo, so the digest
-          # lands on upstream's tracker instead of the fork's (see #300).
+          # would land on upstream's tracker instead of the fork's.
           GH_REPO: ${{ github.repository }}
         run: |
           title="Upstream sync watch"

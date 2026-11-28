@@ -11,8 +11,11 @@ byte-identical to /outcome's, which is the entire reason for reusing it.
 How each reader treats `drafted` is pinned per reader below, because the
 right answer differs between them.
 """
+import fnmatch
 import re
 import subprocess
+import shutil
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -29,13 +32,15 @@ APPLY = COMMANDS / "apply.md"
 OUTCOME = COMMANDS / "outcome.md"
 GMAIL_SYNC = COMMANDS / "gmail-sync.md"
 HTML_REPORT = COMMANDS / "html-report.md"
+INTERVIEW = COMMANDS / "interview.md"
 NOTION_SYNC = COMMANDS / "notion-sync.md"
 SKILL = REPO / ".claude" / "skills" / "job-application-assistant" / "SKILL.md"
 SCRAPER = REPO / ".claude" / "skills" / "job-scraper" / "SKILL.md"
+DOCS_README = REPO / "documents" / "README.md"
 
 TRACKER_HEADER = (
     "date,company,sector,role,role_type,channel,status,contact_person,"
-    "fit_rating,notes,cv_file,cover_letter_file,source"
+    "fit_rating,notes,cv_file,cover_letter_file,source,deadline"
 )
 
 
@@ -67,7 +72,17 @@ class ApplyRecordsApplication(unittest.TestCase):
             )
 
     def test_tracker_header_matches_outcome(self):
-        """Byte-identical, or the two commands create incompatible CSVs."""
+        """Byte-identical, or the two commands create incompatible CSVs.
+
+        The exact-equality loop below is load-bearing, not decoration. `assertIn`
+        on its own cannot see an *additive* drift: a 13-column header is a
+        substring of a 14-column one, so appending a column to `/apply` and
+        forgetting `/outcome` passed this test cleanly until the loop was added.
+
+        It is also what makes the constant-only assertions in this class mean
+        anything: they reason about TRACKER_HEADER, and this is the test that
+        anchors TRACKER_HEADER to what both spec files actually say.
+        """
         self.assertIn(TRACKER_HEADER, OUTCOME.read_text(encoding="utf-8"))
         self.assertIn(
             TRACKER_HEADER,
@@ -75,6 +90,54 @@ class ApplyRecordsApplication(unittest.TestCase):
             "Step 6b's header drifted from outcome.md's - whichever command ran "
             "first would decide the schema",
         )
+        for name, text in (("outcome.md", OUTCOME.read_text(encoding="utf-8")),
+                           ("apply.md Step 6b", self.step_6b)):
+            header = next(
+                (ln.strip() for ln in text.splitlines() if ln.strip().startswith("date,company,")),
+                None,
+            )
+            self.assertEqual(
+                header,
+                TRACKER_HEADER,
+                f"{name}'s header line is not exactly the canonical header - a column "
+                "appended to one file and not the other leaves both containing the "
+                "shorter header as a substring, which assertIn alone cannot catch",
+            )
+
+    def test_tracker_header_ends_with_deadline(self):
+        """/apply appends rows with one field per header column, so inserting
+        `deadline` anywhere but the end shifts every value in every existing
+        row by one position."""
+        self.assertTrue(
+            TRACKER_HEADER.endswith(",deadline"),
+            "deadline must be the last column - a mid-header insert shifts every "
+            "existing row's values by one position",
+        )
+
+    def test_migration_appends_the_headers_own_last_column(self):
+        """The migration sentence and the create path must name the same column.
+
+        Derived, never copied - the same discipline `HtmlReportTrackerFieldTests`
+        already applies to its `CANONICAL_HEADER`. A hardcoded `,deadline` here
+        keeps passing after the column is renamed or a fifteenth is appended,
+        because the assertion no longer has any connection to the header it is
+        supposed to police. A tracker migrated by these commands and one they
+        create from scratch would then hold different schemas, which is the exact
+        divergence the shared-header rule exists to prevent.
+        """
+        last_column = TRACKER_HEADER.rsplit(",", 1)[1]
+        outcome_step_1 = section(OUTCOME, "## Step 1: Load State and Identify the Application")
+        for name, text in (
+            ("apply.md Step 6b", section(APPLY, "### Step 6b: Record the Application")),
+            ("outcome.md Step 1", outcome_step_1),
+        ):
+            self.assertIn(
+                f"append `,{last_column}` to the header line",
+                text,
+                f"{name}'s migration does not append the header's own last column "
+                f"({last_column!r}) - a tracker migrated by this command would not "
+                "match one this command creates from scratch",
+            )
 
     def test_step_runs_before_the_optional_offer_that_ends_the_turn(self):
         """The optional application-form offer asks the user a question.
@@ -248,6 +311,289 @@ class ApplyArchivesThePosting(unittest.TestCase):
         for path, heading, needle, why in self.CASES:
             with self.subTest(file=path.name, rule=needle):
                 self.assertIn(needle, section(path, heading), why)
+
+
+class DeadlineSurvivesEveryWrite(unittest.TestCase):
+    """#319: the deadline is carried through the whole pipeline and never dropped.
+
+    The header migration must be header-line-only (inserting it mid-column
+    shifts every value of every existing row), and every path that rewrites
+    a tracker row (/outcome Step 4, /gmail-sync Step 7a) must preserve
+    fields it does not parse - the deadline is the first such field.
+    """
+
+    CASES = [
+        (APPLY, "### Step 6b: Record the Application", "append `,deadline` to the header line only",
+         "a mid-header insert shifts every existing row's values by one position"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application",
+         "append `,deadline` to the header line only",
+         "the two commands must migrate identically, or whichever runs first sets the schema"),
+        (APPLY, "## Step 0: Parse Input", "application deadline",
+         "Step 6b's value is supposed to come from Step 0's extraction, so the extraction "
+         "must be stated where the posting text is still held in full"),
+        (APPLY, "### Step 6b: Record the Application", "Never guess one",
+         "the deadline must stay empty when the posting states none - a guessed date is "
+         "the urgency clock firing on a date nobody set"),
+        (APPLY, "### Step 6b: Record the Application", "leave an existing deadline alone",
+         "absence is not a correction: a run that extracted no deadline must not blank "
+         "the one /apply already wrote"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application", "Deadline urgency",
+         "a drafted row has nothing applied so the quiet clock must not run on it - the "
+         "deadline is the only clock that applies, and it must not be omitted"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application", "never chased",
+         "surfacing the deadline must not drag drafted rows into the follow-up offer"),
+        (OUTCOME, "## Step 4: Update the Tracker", "preserve every other field of the row",
+         "a status update that rewrites the row would blank the deadline column"),
+        (GMAIL_SYNC, "### Step 7a: Write Approved Updates", "preserve every other field",
+         "the sync path rewrites the row too - it must carry the same preservation rule"),
+        (NOTION_SYNC, None, "**Deadline precedence: the tracker wins too**",
+         "the tracker's deadline (written from the posting the application was actually "
+         "built on) must override the scraper's stored value"),
+        (NOTION_SYNC, None, "tracker `deadline` column",
+         "the Deadine property must name the tracker column as its source"),
+        (SKILL, "### Step 3b: Record the Application", "`deadline` is the application deadline",
+         "the /scrape path reaches Step 3b without running /apply Step 0, so it must "
+         "still be told what the field is and where it comes from"),
+        # The two properties the migration has to hold. Both are stated in the
+        # prose of either file and neither was pinned, so either could be edited
+        # away with a green suite - turning an agreed header-line append into a
+        # row rewrite, which is a different and far riskier change.
+        (APPLY, "### Step 6b: Record the Application", "no data row is touched",
+         "a migration that rewrites rows is a different and far riskier change than "
+         "one that appends to the header line, and only the second was agreed"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application", "no data row is touched",
+         "same rule, stated in both files, because either command may be the one that "
+         "meets a legacy tracker first"),
+        (APPLY, "### Step 6b: Record the Application", "read as an empty deadline",
+         "rows written before the migration have no fourteenth field; if that is not "
+         "stated, a reader may treat the short row as malformed and drop it"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application",
+         "read as an empty deadline",
+         "same rule, stated in both files"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application",
+         "one edit to an existing tracker",
+         "Step 4 forbids restructuring the CSV, so without this the header append reads "
+         "as a violation of the same command's own rule and an implementer has a "
+         "documented reason to skip the migration"),
+        (NOTION_SYNC, None, "never reconcile the two by picking the earlier or later date",
+         "the tracker-wins rule says which source to prefer but does not forbid the "
+         "plausible-looking min() of the two, which syncs a date the user never "
+         "applied against"),
+    ]
+
+    def test_deadline_survives_every_write(self):
+        for path, heading, needle, why in self.CASES:
+            with self.subTest(file=path.name, rule=needle):
+                haystack = section(path, heading) if heading else path.read_text(encoding="utf-8")
+                self.assertIn(needle, haystack, why)
+
+
+class FallbackGlobFindsOneRolesDocuments(unittest.TestCase):
+    """The `cv_file` fallback must select one role's documents, not one company's.
+
+    `/apply` names drafts `cv/main_<company>_<role><CV_EXT>`, so two roles
+    at one company differ only in the role half. When the tracker row's
+    `cv_file`/`cover_letter_file` columns are empty - a row written before
+    #291, added by hand, or by /outcome's own outside-the-workflow path -
+    both readers fall back to a glob. A company-prefix glob matches both
+    roles and the first hit wins silently: /outcome copies it to
+    `cv_draft.tex`, and its own "leave an existing archived file" rule then
+    makes the wrong answer permanent (#443).
+
+    The globs are extracted from the specs rather than restated here, so
+    these tests pin what the specs actually say.
+    """
+
+    COMPANY = "Acme"
+    ROLES = ("Data Scientist", "ML Engineer", "ML Engineer II")
+
+    CASES = [
+        (OUTCOME, "## Step 3: Archive the Application Materials",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "the archive locator must derive the stem by the one documented rule, "
+         "not invent a second derivation that drifts from it"),
+        (OUTCOME, "## Step 3: Archive the Application Materials",
+         "Never widen those globs to the company alone",
+         "without the prohibition the next edit relaxes the glob when it finds "
+         "no match, which is exactly the wrong-file-recorded-as-submitted case"),
+        (INTERVIEW, "## Step 1: Load the Application Context",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "interview's fallback must resolve the same stem /apply wrote"),
+        (INTERVIEW, "## Step 1: Load the Application Context",
+         "Never widen those globs to the company alone",
+         "prep built from the sibling role's CV is a live-conversation failure"),
+    ]
+
+    def test_both_readers_glob_the_full_stem(self):
+        for path, heading, needle, why in self.CASES:
+            with self.subTest(file=path.name, rule=needle):
+                self.assertIn(needle, section(path, heading), why)
+
+    @staticmethod
+    def globs(path, heading):
+        """The two fallback globs exactly as the spec writes them."""
+        body = section(path, heading)
+        found = re.findall(r"`(cv/main_[^`]+|cover_letters/cover_[^`]+)`", body)
+        return [g for g in found if "*" in g]
+
+    def resolve(self, glob, role):
+        """Substitute the spec's placeholders the way the reader would."""
+        stem = ArchiveNameIsOnePathComponent.derive(self.COMPANY, role)
+        company = ArchiveNameIsOnePathComponent.derive(self.COMPANY, "").rstrip("_")
+        return glob.replace("<company>_<role>", stem).replace("<company>", company)
+
+    def drafted_files(self, ext=".tex"):
+        """Exactly what /apply Step 5 leaves in cv/ for two roles at one company."""
+        return [
+            "cv/main_%s%s" % (ArchiveNameIsOnePathComponent.derive(self.COMPANY, r), ext)
+            for r in self.ROLES
+        ]
+
+    def test_the_cv_glob_selects_the_row_s_own_role(self):
+        on_disk = self.drafted_files()
+        for path, heading in ((OUTCOME, "## Step 3: Archive the Application Materials"),
+                              (INTERVIEW, "## Step 1: Load the Application Context")):
+            cv_glob = next(g for g in self.globs(path, heading) if g.startswith("cv/"))
+            for role, expected in zip(self.ROLES, on_disk):
+                with self.subTest(file=path.name, role=role):
+                    hits = fnmatch.filter(on_disk, self.resolve(cv_glob, role))
+                    self.assertEqual(
+                        hits, [expected],
+                        "%s's fallback glob %r matched %r for role %r. A glob that "
+                        "matches both roles hands /outcome whichever the filesystem "
+                        "returns first, and it archives that as what was submitted."
+                        % (path.name, cv_glob, hits, role),
+                    )
+
+    def test_archiving_keeps_each_submitted_sources_extension_and_bytes(self):
+        """Run the copy using the archive names persisted in /outcome's spec.
+
+        /add-template permits .typ, and /apply records that actual source path
+        in the tracker. An archive suffix must not relabel Typst source as TeX.
+        """
+        body = section(OUTCOME, "## Step 3: Archive the Application Materials")
+        destinations = re.search(r"\*\*`(cv_draft[^`]+)` and `(cover_letter[^`]+)`\*\*", body)
+        self.assertIsNotNone(destinations, "the archive must name both destination sources")
+        for extension, content in ((".tex", b"\\documentclass{article}\n"),
+                                   (".typ", b"#set text(size: 11pt)\n")):
+            for directory, stem, target in (
+                ("cv", "main", destinations.group(1)),
+                ("cover_letters", "cover", destinations.group(2)),
+            ):
+                with self.subTest(extension=extension, document=directory), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / directory / (stem + "_acme_ml-engineer" + extension)
+                    source.parent.mkdir()
+                    source.write_bytes(content)
+                    destination = root / target.replace("<CV_EXT>", extension).replace("<COVER_EXT>", extension)
+                    shutil.copyfile(source, destination)
+                    self.assertEqual(destination.suffix, source.suffix,
+                                     "archiving must preserve the submitted template's actual format")
+                    self.assertEqual(destination.read_bytes(), source.read_bytes())
+
+    def test_the_glob_finds_a_non_tex_template(self):
+        """`/add-template` makes `.typ` a real output; a hardcoded `.tex` misses it."""
+        on_disk = self.drafted_files(ext=".typ")
+        cv_glob = next(
+            g for g in self.globs(OUTCOME, "## Step 3: Archive the Application Materials")
+            if g.startswith("cv/")
+        )
+        hits = fnmatch.filter(on_disk, self.resolve(cv_glob, self.ROLES[0]))
+        self.assertEqual(
+            hits, [on_disk[0]],
+            "the fallback hardcodes an extension, so a template registered by "
+            "/add-template is invisible to it and /outcome archives nothing",
+        )
+
+
+class ArchiveNameIsOnePathComponent(unittest.TestCase):
+    """`<company>_<role>` must derive a single path component.
+
+    `Novo Nordisk A/S` used to derive `novo_nordisk_a/s_<role>/`: every
+    command that *derives* the path agrees and keeps working, while the
+    two that *enumerate* `documents/applications/*/` (/setup Path A,
+    /html-report's glob) silently skip the nested archive. The character
+    rule lives in one place - documents/README.md's Subfolder naming
+    block - and the derivation sites cite it rather than restating it
+    (jakob1379/ai-job-search#22).
+    """
+
+    CASES = [
+        (DOCS_README, "## applications/",
+         "not a letter, digit or underscore is dropped",
+         "the character rule is stated nowhere else; without it the naming "
+         "convention leaves `/` untouched and the archive nests"),
+        (DOCS_README, "## applications/",
+         "single path component",
+         "the sentence that says why the rule exists; without it the next "
+         "edit simplifies the rule back to spaces-only"),
+        (OUTCOME, "## Step 1: Load State and Identify the Application",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "Step 1.4 is the derivation every other writer cites; paraphrasing "
+         "the rule here is how the two copies drifted apart originally"),
+        (APPLY, "### Requirement coverage (both documents)",
+         "the same rule `/outcome` Step 1.4 uses",
+         "CV and cover-letter filenames use the same unsanitised values; a "
+         "`/` there sends the draft to a path lualatex never writes a PDF "
+         "back to, and the Step 4 compile check fails on a phantom path"),
+        (SKILL, "### Step 2: Tailor CV",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "the /scrape path writes its documents before Step 3b consults /apply, "
+         "so /apply's filename rule cannot protect it"),
+        (GMAIL_SYNC, "## Step 2: Load State",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "gmail-sync both locates and creates archives; its old spaces-only "
+         "paraphrase would split state across two folders"),
+        (INTERVIEW, "## Step 1: Load the Application Context",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "interview must read the same archive /apply and /outcome wrote"),
+        (INTERVIEW, "### 6. Logistics",
+         "archive folder derived in Step 1",
+         "interview must reuse its canonical read path when writing the prep pack"),
+        (NOTION_SYNC, "## Step 5: Write the Detail Page",
+         "by the **Subfolder naming** rule in `documents/README.md`",
+         "notion-sync otherwise reports that the sanitized local archive is absent"),
+        (DOCS_README, "## applications/",
+         "If the derived name is empty",
+         "dropping untrusted punctuation can produce no component at all, which "
+         "would write files directly under documents/applications"),
+    ]
+
+    def test_the_rule_has_one_home_and_every_deriver_cites_it(self):
+        for path, heading, needle, why in self.CASES:
+            with self.subTest(file=path.name, rule=needle):
+                self.assertIn(needle, section(path, heading), why)
+
+    @staticmethod
+    def derive(company, role):
+        """The Subfolder naming rule, executed exactly as documented:
+        lowercase, underscores for spaces, drop every character that is
+        not a letter/digit/underscore, collapse runs, trim the ends.
+        (\\w is Unicode in Python 3, so Danish letters survive.)"""
+        name = f"{company}_{role}".lower().replace(" ", "_")
+        name = re.sub(r"[^\w]", "", name)
+        name = re.sub(r"_+", "_", name).strip("_")
+        return name or None
+
+    DERIVATIONS = [
+        ("Novo Nordisk A/S", "Data Scientist", "novo_nordisk_as_data_scientist"),
+        ("Acme", "Data Scientist / ML Engineer", "acme_data_scientist_ml_engineer"),
+        ("Ørsted A/S", "ML Engineer", "ørsted_as_ml_engineer"),
+        # company/role reach the derivation from untrusted posting text
+        # (apply.md Step 0), so `..` must not survive either
+        ("../..", "Data Scientist", "data_scientist"),
+        ("../..", "///", None),
+    ]
+
+    def test_documented_rule_yields_a_single_path_component(self):
+        for company, role, expected in self.DERIVATIONS:
+            with self.subTest(company=company, role=role):
+                name = self.derive(company, role)
+                self.assertEqual(name, expected)
+                if name is None:
+                    continue
+                self.assertNotIn("/", name)
+                self.assertNotIn("..", name)
 
 
 if __name__ == "__main__":

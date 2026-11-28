@@ -47,6 +47,8 @@ for bulk data collection. Run it on your own responsibility.
 bun run .agents/skills/totaljobs-search/cli/src/cli.ts search [--query "<text>"] [--location "<place>"] [flags]
 ```
 
+Query syntax: the CLI forwards the string as totaljobs.com's keyword parameter and does not implement OR or phrase logic. Phrase quoting is not verified, so pass multi-word terms bare.
+
 Key flags:
 - `--query <text>` / `-q <text>` — keyword search (title, skill, role). Recommended.
 - `--location <text>` / `-l <text>` — a UK place, e.g. `"London"`, `"Manchester"`.

@@ -47,6 +47,8 @@ collection. Run it on your own responsibility.
 bun run .agents/skills/wttj-search/cli/src/cli.ts search --query "<text>" [flags]
 ```
 
+Query syntax: the CLI forwards the string as Welcome to the Jungle's job_title parameter and does not implement OR or phrase logic. Phrase quoting is not verified, so pass multi-word terms bare.
+
 Key flags:
 - `--query <text>` / `-q <text>` — keyword search (title, skill, role). **Required** by WTTJ's
   API — except when `--graduate` is used, which supplies a broad early-careers query for you.

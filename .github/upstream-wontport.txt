@@ -1,9 +1,14 @@
 # Upstream commits this fork has consciously decided never to port.
-# upstream_triage.py skips anything listed here so it stops re-surfacing in
-# the weekly report. One SHA per line (short or full); text after # is a note.
+# tools/upstream_triage.py skips anything listed here so it stops re-surfacing
+# in the weekly Upstream watch report. One SHA per line (short or full); text
+# after # is a note.
 #
 # Only for commits you've reviewed and rejected on purpose. Commits you DO
 # port drop off automatically once cherry-picked (patch-id match), so they
-# never need an entry here.
+# never need an entry here. Likewise commits that only touch files your fork
+# removed are auto-skipped - you don't need to list those either.
+#
+# This ships empty on the upstream template. This UK fork lists the commits
+# it has reviewed and rejected:
 
 cffacfdde   # Danish demo portals - this fork removed them on purpose

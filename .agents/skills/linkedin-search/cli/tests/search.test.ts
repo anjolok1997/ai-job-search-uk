@@ -39,7 +39,6 @@ describe("runSearch", () => {
     expect(code).toBe(0);
     expect(JSON.parse(stdout).results).toHaveLength(0);
   });
-
   test("omitting location searches the UK default cities and de-dupes", async () => {
     const urls: string[] = [];
     globalThis.fetch = (async (url: string) => {

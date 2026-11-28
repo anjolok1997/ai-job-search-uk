@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -30,14 +31,18 @@ FRAMEWORK_FILES = [
     ".claude/skills/job-application-assistant/07-interview-prep.md",
     ".claude/skills/job-application-assistant/08-application-forms.md",
     ".claude/skills/job-application-assistant/09-web-research.md",
+    ".claude/skills/job-application-assistant/10-echo-traps.md",
     ".claude/skills/job-application-assistant/SKILL.md",
     "AGENTS.md",
 ]
 
-UPSTREAM_REPO_SLUG = "MadsLorentzen/ai-job-search"
+UPSTREAM_REPO_SLUG = "ai-job-search-dev/ai-job-search"
 
 def run_git(args: list[str]) -> tuple[int, str, str]:
-    res = subprocess.run(["git"] + args, cwd=str(ROOT), capture_output=True, text=True)
+    res = subprocess.run(
+        ["git"] + args, cwd=str(ROOT), capture_output=True, text=True,
+        encoding="utf-8", errors="replace",
+    )
     return res.returncode, res.stdout, res.stderr
 
 def get_remote_url(remote_name: str) -> str:
@@ -64,7 +69,16 @@ def parse_semver(version_str: str) -> tuple[int, int, int]:
         return (0, 0, 0)
     return tuple(int(x) for x in match.groups())
 
+def _force_utf8_output() -> None:
+    """Use UTF-8 for piped output even on legacy-console hosts."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8")
+
+
 def main() -> int:
+    _force_utf8_output()
     parser = argparse.ArgumentParser(description="Check for framework updates upstream.")
     parser.add_argument("--remote", default="upstream", help="Name of the git remote for upstream (default: upstream)")
     parser.add_argument("--branch", default="master", help="Branch name of the upstream repo (default: master)")
@@ -96,10 +110,12 @@ def main() -> int:
             f"  git remote add upstream https://github.com/{UPSTREAM_REPO_SLUG}.git"
         )
 
+    fetch_failed = False
     if not args.no_fetch:
         print(f"Fetching latest from remote '{remote}'...")
         rc, _, stderr = run_git(["fetch", remote])
         if rc != 0:
+            fetch_failed = True
             print(f"Warning: Failed to fetch from remote '{remote}': {stderr.strip()}")
             print("Proceeding with cached remote tracking branches.")
 
@@ -119,7 +135,7 @@ def main() -> int:
     for rel_path in FRAMEWORK_FILES:
         local_path = ROOT / rel_path
         if not local_path.exists():
-            print(f"Local file missing: {rel_path}")
+            errors.append(f"Local file missing: {rel_path}")
             continue
 
         # Get local version
@@ -145,6 +161,7 @@ def main() -> int:
             errors.append(f"Local file {rel_path} is missing 'framework_version' in frontmatter.")
             continue
         if not upstream_ver:
+            errors.append(f"Upstream file {rel_path} is missing 'framework_version' in frontmatter.")
             continue
             
         if parse_semver(upstream_ver) > parse_semver(local_ver):
@@ -175,7 +192,6 @@ def main() -> int:
             print(f"    Diff command: git diff {ref} -- {up['path']}")
             print()
         print("Review these changes to see if they fit your personalized fork!")
-        return 0
     else:
         if errors or missing_upstream:
             print(
@@ -183,9 +199,20 @@ def main() -> int:
                 f"{len(errors)} configuration error(s), {len(missing_upstream)} file(s) missing upstream. "
                 "Review the messages above before assuming you are up to date."
             )
-        else:
+        elif not fetch_failed:
             print(f"[OK] All framework files are up to date with {ref}!")
-        return 0
+    if fetch_failed:
+        print(
+            f"[WARNING] Compared against cached {ref} because the fetch failed; "
+            "the current upstream state could not be checked."
+        )
+    # Version stamps answer "which of my files changed"; commit-level triage
+    # answers "which upstream commits deserve review". Point at the companion.
+    print(
+        f"\nFor commit-level triage of upstream commits, run: "
+        f"python3 tools/upstream_triage.py --remote {shlex.quote(remote)} --branch {shlex.quote(args.branch)}"
+    )
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())
