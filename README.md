@@ -23,6 +23,13 @@
 > [!NOTE]
 > **UK adaptation.** This is a UK-focused fork of [ai-job-search-dev/ai-job-search](https://github.com/ai-job-search-dev/ai-job-search) (formerly MadsLorentzen/ai-job-search). The core workflow tracks upstream. This fork ships UK job boards and an opt-in visa Sponsorship Gate. Full credit for the original framework goes to Mads Lorentzen. See [What's different in this UK fork](#whats-different-in-this-uk-fork).
 
+> [!TIP]
+> **My contributions** ([Angelina Lok](https://github.com/anjolok1997))
+> - Three UK job-board portals with parsing tests: **Reed**, **Welcome to the Jungle** and **Totaljobs**, plus UK city targeting and a cross-portal `--graduate` search.
+> - The opt-in **UK visa Sponsorship Gate**, which checks the gov.uk Register of Licensed Sponsors.
+> - A commit-level **upstream triage tool with a weekly watch for forks**, merged upstream in [ai-job-search-dev/ai-job-search#320](https://github.com/ai-job-search-dev/ai-job-search/pull/320).
+> - CI for the fork: a weekly upstream-sync pull request, with checkout credentials dropped.
+
 <p align="center">
   An AI-powered job application framework built on <a href="https://claude.com/claude-code">Claude Code</a>.<br>
   Fork it, fill in your profile, and let Claude evaluate job postings, tailor your CV,<br>
